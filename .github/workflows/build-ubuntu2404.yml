@@ -36,7 +36,7 @@ jobs:
       - name: Install build dependencies and matching OBS development package
         shell: bash
         env:
-          EXPECTED_OBS: ${{ inputs.obs_version }}
+          EXPECTED_OBS: ${{ inputs.obs_version || '32.2.0' }}
         run: |
           set -euo pipefail
           sudo add-apt-repository -y ppa:obsproject/obs-studio
@@ -109,8 +109,8 @@ jobs:
       - name: Assemble and validate Debian package
         shell: bash
         env:
-          OBS_VERSION: ${{ inputs.obs_version }}
-          UPSTREAM_TAG: ${{ inputs.upstream_tag }}
+          OBS_VERSION: ${{ inputs.obs_version || '32.2.0' }}
+          UPSTREAM_TAG: ${{ inputs.upstream_tag || '1.5.6' }}
         run: |
           set -euo pipefail
           root="$RUNNER_TEMP/package-root"
