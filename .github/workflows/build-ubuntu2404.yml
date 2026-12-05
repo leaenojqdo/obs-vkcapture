@@ -54,7 +54,8 @@ jobs:
             libxcb-randr0-dev libxcb-shm0-dev libxcb-xinerama0-dev \
             libxcomposite-dev libxinerama-dev libxss-dev \
             libwayland-dev wayland-protocols libxkbcommon-dev \
-            libvulkan-dev libgl-dev libegl-dev
+            libvulkan-dev libgl-dev libegl-dev libdrm-dev libglib2.0-dev \
+            libxcb-xinput-dev
 
           installed="$(dpkg-query -W -f='${Version}' obs-studio)"
           echo "Installed OBS Studio: $installed"
