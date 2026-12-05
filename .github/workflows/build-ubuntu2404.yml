@@ -5,24 +5,26 @@ on:
     branches: [master]
     paths:
       - ".github/workflows/build-ubuntu2404.yml"
+      - "CMakeLists.txt"
+      - "src/**"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: obs-vkcapture-build-${{ github.ref }}
+  group: obs-vkcapture-build
   cancel-in-progress: true
 
 jobs:
   build:
-    name: Build x86_64 + i386 capture components
+    name: Build amd64 plugin and amd64/i386 capture layers
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout obs-vkcapture fork
+      - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Install OBS runtime and proven build dependencies
+      - name: Install OBS runtime and amd64 build dependencies
         shell: bash
         run: |
           set -euo pipefail
@@ -30,128 +32,186 @@ jobs:
           sudo dpkg --add-architecture i386
           sudo apt-get update
 
-          obs_candidate="$(apt-cache madison obs-studio | awk '$3 ~ /^32\\.2\\.0([.+~-]|$)/ { print $3; exit }')"
+          obs_candidate="$(apt-cache madison obs-studio | awk '$3 ~ /^32[.]2[.]0([.+~-]|$)/ { print $3; exit }')"
           if [[ -z "$obs_candidate" ]]; then
-            echo "::error::No obs-studio package matching 32.2.0 was found."
+            echo "::error::OBS Studio 32.2.0 was not found in the OBS PPA."
             apt-cache madison obs-studio || true
             exit 1
           fi
 
-          # This is the dependency set used by the upstream Ubuntu 24.04
-          # build that successfully configured, compiled and installed.
-          sudo apt-get install -y --no-install-recommends \\
-            build-essential cmake pkg-config ca-certificates dpkg-dev \\
-            "obs-studio=$obs_candidate" \\
-            libvulkan-dev libgl-dev libegl-dev \\
-            libx11-dev libxcb1-dev libxcb-xfixes0-dev \\
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config ca-certificates dpkg-dev file \
+            "obs-studio=$obs_candidate" \
+            libvulkan-dev libgl-dev libegl-dev \
+            libx11-dev libxcb1-dev libxcb-xfixes0-dev \
             libwayland-dev libwayland-bin libsimde-dev
 
-          installed="$(dpkg-query -W -f='${Version}' obs-studio)"
-          echo "Installed OBS Studio: $installed"
-          if [[ "$installed" != "$obs_candidate" ]]; then
-            echo "::error::Installed OBS Studio version differs from selected package."
-            exit 1
-          fi
+          installed="$(dpkg-query -W -f='%{Version}' obs-studio)"
+          echo "OBS package selected: $obs_candidate"
+          echo "OBS package installed: $installed"
+          test "$installed" = "$obs_candidate"
           echo "OBS_PACKAGE_VERSION=$installed" >> "$GITHUB_ENV"
-          mkdir -p "$RUNNER_TEMP/stage64" "$RUNNER_TEMP/stage32"
 
-      - name: Build 64-bit OBS plugin and capture layers
+          docker --version
+          mkdir -p "$RUNNER_TEMP/stage64" "$RUNNER_TEMP/stage32" "$GITHUB_WORKSPACE/dist"
+
+      - name: Build amd64 OBS plugin and capture layers
         shell: bash
         run: |
           set -euo pipefail
-          cmake -S . -B build64 \\
-            -DCMAKE_BUILD_TYPE=Release \\
-            -DCMAKE_INSTALL_PREFIX=/usr \\
-            -DCMAKE_INSTALL_LIBDIR=lib/x86_64-linux-gnu \\
+          cmake -S . -B build64 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr \
+            -DCMAKE_INSTALL_LIBDIR=lib/x86_64-linux-gnu \
             -DBUILD_PLUGIN=ON
           cmake --build build64 --parallel 2
           DESTDIR="$RUNNER_TEMP/stage64" cmake --install build64
 
           plugin="$RUNNER_TEMP/stage64/usr/lib/x86_64-linux-gnu/obs-plugins/linux-vkcapture.so"
-          test -f "$plugin"
-          file "$plugin"
-          ldd "$plugin" | tee "$RUNNER_TEMP/plugin-ldd.txt"
-          ! grep -q 'not found' "$RUNNER_TEMP/plugin-ldd.txt"
-          grep -q 'libobs.so' "$RUNNER_TEMP/plugin-ldd.txt"
+          vk_layer="$RUNNER_TEMP/stage64/usr/lib/x86_64-linux-gnu/libVkLayer_obs_vkcapture.so"
+          gl_layer="$RUNNER_TEMP/stage64/usr/lib/x86_64-linux-gnu/obs_glcapture/libobs_glcapture.so"
+          manifest="$RUNNER_TEMP/stage64/usr/share/vulkan/implicit_layer.d/obs_vkcapture_64.json"
 
-      - name: Build 32-bit Vulkan/OpenGL layers in an i386 userspace
+          test -s "$plugin"
+          test -s "$vk_layer"
+          test -s "$gl_layer"
+          test -s "$manifest"
+          grep -Fq '/usr/lib/x86_64-linux-gnu/libVkLayer_obs_vkcapture.so' "$manifest"
+
+          for binary in "$plugin" "$vk_layer" "$gl_layer"; do
+            readelf -h "$binary" | grep -q 'Class:.*ELF64'
+            file "$binary"
+            ldd "$binary" | tee -a "$RUNNER_TEMP/ldd-amd64.txt"
+          done
+          if grep -q 'not found' "$RUNNER_TEMP/ldd-amd64.txt"; then
+            echo "::error::An amd64 runtime dependency is missing."
+            exit 1
+          fi
+          grep -q 'libobs.so' "$RUNNER_TEMP/ldd-amd64.txt"
+
+      - name: Build real i386 Vulkan/OpenGL layers in an i386 Debian userspace
         shell: bash
         run: |
           set -euo pipefail
-          docker run --rm --platform linux/386 \\
-            -v "$GITHUB_WORKSPACE:/src:ro" \\
-            -v "$RUNNER_TEMP/stage32:/stage" \\
-            -w /src i386/debian:bookworm-slim bash -euxo pipefail -c '
+          docker run --rm --platform linux/386 \
+            -v "$GITHUB_WORKSPACE:/src:ro" \
+            -v "$RUNNER_TEMP/stage32:/stage" \
+            -w /src \
+            i386/debian:bookworm-slim \
+            bash -euxo pipefail -c '
+              test "$(dpkg --print-architecture)" = i386
               apt-get update
-              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\
-                build-essential cmake pkg-config ca-certificates file \\
-                libvulkan-dev libgl-dev libegl-dev \\
-                libx11-dev libxcb1-dev libxcb-xfixes0-dev \\
+              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+                build-essential cmake pkg-config ca-certificates file binutils \
+                libvulkan-dev libgl-dev libegl-dev \
+                libx11-dev libxcb1-dev libxcb-xfixes0-dev \
                 libwayland-dev libwayland-bin libsimde-dev
-              cmake -S . -B /tmp/build32 \\
-                -DCMAKE_BUILD_TYPE=Release \\
-                -DCMAKE_INSTALL_PREFIX=/usr \\
-                -DCMAKE_INSTALL_LIBDIR=lib/i386-linux-gnu \\
+
+              cmake -S . -B /tmp/build32 \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_INSTALL_PREFIX=/usr \
+                -DCMAKE_INSTALL_LIBDIR=lib/i386-linux-gnu \
                 -DBUILD_PLUGIN=OFF
               cmake --build /tmp/build32 --parallel 2
               DESTDIR=/stage cmake --install /tmp/build32
-              file /stage/usr/lib/i386-linux-gnu/libVkLayer_obs_vkcapture.so
-              file /stage/usr/lib/i386-linux-gnu/obs_glcapture/libobs_glcapture.so
-              readelf -h /stage/usr/lib/i386-linux-gnu/libVkLayer_obs_vkcapture.so | grep -q "Class:.*ELF32"
-              readelf -h /stage/usr/lib/i386-linux-gnu/obs_glcapture/libobs_glcapture.so | grep -q "Class:.*ELF32"
+
+              vk_layer=/stage/usr/lib/i386-linux-gnu/libVkLayer_obs_vkcapture.so
+              gl_layer=/stage/usr/lib/i386-linux-gnu/obs_glcapture/libobs_glcapture.so
+              manifest=/stage/usr/share/vulkan/implicit_layer.d/obs_vkcapture_32.json
+              test -s "$vk_layer"
+              test -s "$gl_layer"
+              test -s "$manifest"
+              grep -Fq "/usr/lib/i386-linux-gnu/libVkLayer_obs_vkcapture.so" "$manifest"
+
+              for binary in "$vk_layer" "$gl_layer"; do
+                readelf -h "$binary" | grep -q "Class:.*ELF32"
+                file "$binary"
+                ldd "$binary"
+                if ldd "$binary" 2>&1 | grep -q "not found"; then
+                  echo "Missing i386 runtime dependency in $binary"
+                  exit 1
+                fi
+              done
             '
 
-      - name: Assemble and validate Debian package
+      - name: Assemble and validate the amd64 Debian package
         shell: bash
         env:
-          OBS_VERSION: "32.2.0"
-          UPSTREAM_TAG: "1.5.6"
+          UPSTREAM_VERSION: "1.5.6"
         run: |
           set -euo pipefail
           root="$RUNNER_TEMP/package-root"
-          mkdir -p "$root/DEBIAN"
+          mkdir -p "$root/DEBIAN" "$root/usr"
+
           cp -a "$RUNNER_TEMP/stage64/usr/." "$root/usr/"
 
-          install -D -m 0755 \\
-            "$RUNNER_TEMP/stage32/usr/lib/i386-linux-gnu/libVkLayer_obs_vkcapture.so" \\
+          install -D -m 0755 \
+            "$RUNNER_TEMP/stage32/usr/lib/i386-linux-gnu/libVkLayer_obs_vkcapture.so" \
             "$root/usr/lib/i386-linux-gnu/libVkLayer_obs_vkcapture.so"
-          install -D -m 0755 \\
-            "$RUNNER_TEMP/stage32/usr/lib/i386-linux-gnu/obs_glcapture/libobs_glcapture.so" \\
+          install -D -m 0755 \
+            "$RUNNER_TEMP/stage32/usr/lib/i386-linux-gnu/obs_glcapture/libobs_glcapture.so" \
             "$root/usr/lib/i386-linux-gnu/obs_glcapture/libobs_glcapture.so"
-          install -D -m 0644 \\
-            "$RUNNER_TEMP/stage32/usr/share/vulkan/implicit_layer.d/obs_vkcapture_32.json" \\
+          install -D -m 0644 \
+            "$RUNNER_TEMP/stage32/usr/share/vulkan/implicit_layer.d/obs_vkcapture_32.json" \
             "$root/usr/share/vulkan/implicit_layer.d/obs_vkcapture_32.json"
 
           cat > "$root/DEBIAN/control" <<EOF
           Package: obs-vkcapture
-          Version: ${UPSTREAM_TAG}+obs${OBS_VERSION}-1
+          Version: $UPSTREAM_VERSION+obs32.2.0-1
           Section: video
           Priority: optional
           Architecture: amd64
           Maintainer: leaenojqdo
-          Depends: obs-studio (= $OBS_PACKAGE_VERSION), libvulkan1, libgl1, libegl1
-          Recommends: libvulkan1:i386, libgl1:i386, libegl1:i386, libwayland-client0:i386
+          Depends: obs-studio (= $OBS_PACKAGE_VERSION), libvulkan1, libgl1, libegl1, libx11-6, libxcb1, libxcb-xfixes0, libwayland-client0
+          Recommends: libvulkan1:i386, libgl1:i386, libegl1:i386, libx11-6:i386, libxcb1:i386, libxcb-xfixes0:i386, libwayland-client0:i386
           Description: Vulkan/OpenGL game capture for OBS Studio
-           OBS plugin built against the OBS 32.2.0 runtime,
-           plus Vulkan and OpenGL capture layers for 64-bit and 32-bit games.
+           OBS plugin built for OBS Studio 32.2.0, with Vulkan and OpenGL
+           capture layers for both amd64 and i386 games.
           EOF
 
-          dpkg-deb --build --root-owner-group "$root" "$RUNNER_TEMP/obs-vkcapture.deb"
-          dpkg-deb --info "$RUNNER_TEMP/obs-vkcapture.deb"
-          dpkg-deb --contents "$RUNNER_TEMP/obs-vkcapture.deb" | tee "$RUNNER_TEMP/package-files.txt"
-          grep -q 'linux-vkcapture.so' "$RUNNER_TEMP/package-files.txt"
-          grep -q 'lib/i386-linux-gnu/libVkLayer_obs_vkcapture.so' "$RUNNER_TEMP/package-files.txt"
-          grep -q 'obs_vkcapture_32.json' "$RUNNER_TEMP/package-files.txt"
-          dpkg-deb --field "$RUNNER_TEMP/obs-vkcapture.deb" Architecture | grep -qx amd64
-          dpkg-deb --field "$RUNNER_TEMP/obs-vkcapture.deb" Depends | grep -Fq "obs-studio (= $OBS_PACKAGE_VERSION)"
-          sha256sum "$RUNNER_TEMP/obs-vkcapture.deb" > "$RUNNER_TEMP/obs-vkcapture.deb.sha256"
+          dpkg-deb --build --root-owner-group "$root" "$GITHUB_WORKSPACE/dist/obs-vkcapture_1.5.6+obs32.2.0-1_amd64.deb"
+          package="$GITHUB_WORKSPACE/dist/obs-vkcapture_1.5.6+obs32.2.0-1_amd64.deb"
 
-      - name: Upload package and checksum
+          dpkg-deb --info "$package"
+          dpkg-deb --contents "$package" | tee "$RUNNER_TEMP/package-files.txt"
+          dpkg-deb --field "$package" Architecture | grep -qx amd64
+          dpkg-deb --field "$package" Depends | grep -Fq "obs-studio (= $OBS_PACKAGE_VERSION)"
+
+          grep -q 'obs-plugins/linux-vkcapture.so' "$RUNNER_TEMP/package-files.txt"
+          grep -q 'lib/x86_64-linux-gnu/libVkLayer_obs_vkcapture.so' "$RUNNER_TEMP/package-files.txt"
+          grep -q 'lib/x86_64-linux-gnu/obs_glcapture/libobs_glcapture.so' "$RUNNER_TEMP/package-files.txt"
+          grep -q 'lib/i386-linux-gnu/libVkLayer_obs_vkcapture.so' "$RUNNER_TEMP/package-files.txt"
+          grep -q 'lib/i386-linux-gnu/obs_glcapture/libobs_glcapture.so' "$RUNNER_TEMP/package-files.txt"
+          grep -q 'obs_vkcapture_64.json' "$RUNNER_TEMP/package-files.txt"
+          grep -q 'obs_vkcapture_32.json' "$RUNNER_TEMP/package-files.txt"
+          grep -q 'bin/obs-gamecapture' "$RUNNER_TEMP/package-files.txt"
+
+          if grep -q 'i386-linux-gnu/obs-plugins/linux-vkcapture.so' "$RUNNER_TEMP/package-files.txt"; then
+            echo "::error::A 32-bit OBS plugin must not be packaged."
+            exit 1
+          fi
+
+          mkdir -p "$RUNNER_TEMP/package-check"
+          dpkg-deb --extract "$package" "$RUNNER_TEMP/package-check"
+          for binary in \
+            "$RUNNER_TEMP/package-check/usr/lib/x86_64-linux-gnu/obs-plugins/linux-vkcapture.so" \
+            "$RUNNER_TEMP/package-check/usr/lib/x86_64-linux-gnu/libVkLayer_obs_vkcapture.so" \
+            "$RUNNER_TEMP/package-check/usr/lib/x86_64-linux-gnu/obs_glcapture/libobs_glcapture.so"; do
+            readelf -h "$binary" | grep -q 'Class:.*ELF64'
+          done
+          for binary in \
+            "$RUNNER_TEMP/package-check/usr/lib/i386-linux-gnu/libVkLayer_obs_vkcapture.so" \
+            "$RUNNER_TEMP/package-check/usr/lib/i386-linux-gnu/obs_glcapture/libobs_glcapture.so"; do
+            readelf -h "$binary" | grep -q 'Class:.*ELF32'
+          done
+
+          sha256sum "$package" > "$package.sha256"
+          cat "$package.sha256"
+
+      - name: Upload Debian package and SHA256
         uses: actions/upload-artifact@v4
         with:
-          name: obs-vkcapture-1.5.6-obs32.2.0-ubuntu-24.04
-          path: |
-            ${{ runner.temp }}/obs-vkcapture.deb
-            ${{ runner.temp }}/obs-vkcapture.deb.sha256
+          name: obs-vkcapture-1.5.6-obs32.2.0-ubuntu-24.04-amd64
+          path: dist/*
           if-no-files-found: error
           retention-days: 30
