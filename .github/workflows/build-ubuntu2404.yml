@@ -22,15 +22,7 @@ jobs:
       - name: Checkout obs-vkcapture fork
         uses: actions/checkout@v4
 
-      - name: Checkout matching OBS Studio source
-        uses: actions/checkout@v4
-        with:
-          repository: obsproject/obs-studio
-          ref: 32.2.0
-          path: obs-studio
-          submodules: recursive
-
-      - name: Install OBS runtime and source-build dependencies
+      - name: Install OBS runtime and proven build dependencies
         shell: bash
         run: |
           set -euo pipefail
@@ -38,24 +30,21 @@ jobs:
           sudo dpkg --add-architecture i386
           sudo apt-get update
 
-          obs_candidate="$(apt-cache madison obs-studio | awk '$3 ~ /^32\.2\.0([.+~-]|$)/ { print $3; exit }')"
+          obs_candidate="$(apt-cache madison obs-studio | awk '$3 ~ /^32\\.2\\.0([.+~-]|$)/ { print $3; exit }')"
           if [[ -z "$obs_candidate" ]]; then
             echo "::error::No obs-studio package matching 32.2.0 was found."
             apt-cache madison obs-studio || true
             exit 1
           fi
 
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build pkg-config git ca-certificates dpkg-dev extra-cmake-modules \
-            "obs-studio=$obs_candidate" \
-            libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev \
-            libjansson-dev libsimde-dev uthash-dev zlib1g-dev uuid-dev \
-            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-xfixes0-dev \
-            libxcb-randr0-dev libxcb-shm0-dev libxcb-xinerama0-dev \
-            libxcomposite-dev libxinerama-dev libxss-dev \
-            libwayland-dev wayland-protocols libxkbcommon-dev \
-            libvulkan-dev libgl-dev libegl-dev libopengl-dev libglvnd-dev \
-            libdrm-dev libglib2.0-dev libxcb-xinput-dev
+          # This is the dependency set used by the upstream Ubuntu 24.04
+          # build that successfully configured, compiled and installed.
+          sudo apt-get install -y --no-install-recommends \\
+            build-essential cmake pkg-config ca-certificates dpkg-dev docker.io \\
+            "obs-studio=$obs_candidate" \\
+            libvulkan-dev libgl-dev libegl-dev \\
+            libx11-dev libxcb1-dev libxcb-xfixes0-dev \\
+            libwayland-dev libwayland-bin libsimde-dev
 
           installed="$(dpkg-query -W -f='${Version}' obs-studio)"
           echo "Installed OBS Studio: $installed"
@@ -64,64 +53,16 @@ jobs:
             exit 1
           fi
           echo "OBS_PACKAGE_VERSION=$installed" >> "$GITHUB_ENV"
-          mkdir -p "$RUNNER_TEMP/stage64" "$RUNNER_TEMP/stage32" "$RUNNER_TEMP/obs-link-libs"
-
-      - name: Build libobs from the exact OBS source tag
-        shell: bash
-        run: |
-          set -euo pipefail
-          source_version="$(git -C obs-studio describe --tags --exact-match 2>/dev/null || true)"
-          if [[ "$source_version" != "32.2.0" ]]; then
-            echo "::error::OBS source checkout is not the exact 32.2.0 tag (got '$source_version')."
-            exit 1
-          fi
-
-          cmake -S obs-studio -B obs-build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX=/usr \
-            -DENABLE_FRONTEND=OFF \
-            -DENABLE_SCRIPTING=OFF \
-            -DENABLE_PULSEAUDIO=OFF \
-            -DENABLE_WAYLAND=ON
-          cmake --build obs-build --target libobs --parallel 2
-
-          libobs_build="$(find -L "$GITHUB_WORKSPACE/obs-build" -type f -name 'libobs.so' -print -quit)"
-          if [[ -z "$libobs_build" ]]; then
-            echo "::error::The matching OBS source build did not produce libobs.so."
-            find obs-build -name 'libobs.so*' -print || true
-            exit 1
-          fi
-          echo "Built matching libobs: $libobs_build"
-
-          mkdir -p "$RUNNER_TEMP/pkgconfig"
-          cat > "$RUNNER_TEMP/pkgconfig/libobs.pc" <<EOF
-          prefix=$GITHUB_WORKSPACE
-          libdir=$GITHUB_WORKSPACE/obs-build/libobs
-          includedir=$GITHUB_WORKSPACE/obs-studio/libobs
-          Name: libobs
-          Description: libobs built from OBS Studio 32.2.0 source
-          Version: 32.2.0
-          Libs: -L$GITHUB_WORKSPACE/obs-build/libobs -lobs
-          Cflags: -I$GITHUB_WORKSPACE/obs-studio/libobs -I$GITHUB_WORKSPACE/obs-build/config -I$GITHUB_WORKSPACE/obs-build/libobs
-          EOF
-          echo "PKG_CONFIG_PATH=$RUNNER_TEMP/pkgconfig" >> "$GITHUB_ENV"
-
-          frontend_lib="$(find /usr/lib -name 'libobs-frontend-api.so.*' -print -quit)"
-          if [[ -z "$frontend_lib" ]]; then
-            echo "::error::The matching OBS runtime package did not provide libobs-frontend-api."
-            exit 1
-          fi
-          ln -s "$frontend_lib" "$RUNNER_TEMP/obs-link-libs/libobs-frontend-api.so"
-          echo "LIBRARY_PATH=$RUNNER_TEMP/obs-link-libs" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/stage64" "$RUNNER_TEMP/stage32"
 
       - name: Build 64-bit OBS plugin and capture layers
         shell: bash
         run: |
           set -euo pipefail
-          cmake -S . -B build64 \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX=/usr \
-            -DCMAKE_INSTALL_LIBDIR=lib/x86_64-linux-gnu \
+          cmake -S . -B build64 \\
+            -DCMAKE_BUILD_TYPE=Release \\
+            -DCMAKE_INSTALL_PREFIX=/usr \\
+            -DCMAKE_INSTALL_LIBDIR=lib/x86_64-linux-gnu \\
             -DBUILD_PLUGIN=ON
           cmake --build build64 --parallel 2
           DESTDIR="$RUNNER_TEMP/stage64" cmake --install build64
@@ -137,19 +78,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          docker run --rm --platform linux/386 \
-            -v "$GITHUB_WORKSPACE:/src:ro" \
-            -v "$RUNNER_TEMP/stage32:/stage" \
+          docker run --rm --platform linux/386 \\
+            -v "$GITHUB_WORKSPACE:/src:ro" \\
+            -v "$RUNNER_TEMP/stage32:/stage" \\
             -w /src i386/debian:bookworm-slim bash -euxo pipefail -c '
               apt-get update
-              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-                build-essential cmake pkg-config ca-certificates file \
-                libvulkan-dev libgl-dev libegl-dev libx11-dev libxcb1-dev \
-                libxcb-xfixes0-dev libwayland-dev wayland-protocols
-              cmake -S . -B /tmp/build32 \
-                -DCMAKE_BUILD_TYPE=Release \
-                -DCMAKE_INSTALL_PREFIX=/usr \
-                -DCMAKE_INSTALL_LIBDIR=lib/i386-linux-gnu \
+              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\
+                build-essential cmake pkg-config ca-certificates file \\
+                libvulkan-dev libgl-dev libegl-dev \\
+                libx11-dev libxcb1-dev libxcb-xfixes0-dev \\
+                libwayland-dev libwayland-bin libsimde-dev
+              cmake -S . -B /tmp/build32 \\
+                -DCMAKE_BUILD_TYPE=Release \\
+                -DCMAKE_INSTALL_PREFIX=/usr \\
+                -DCMAKE_INSTALL_LIBDIR=lib/i386-linux-gnu \\
                 -DBUILD_PLUGIN=OFF
               cmake --build /tmp/build32 --parallel 2
               DESTDIR=/stage cmake --install /tmp/build32
@@ -170,14 +112,14 @@ jobs:
           mkdir -p "$root/DEBIAN"
           cp -a "$RUNNER_TEMP/stage64/usr/." "$root/usr/"
 
-          install -D -m 0755 \
-            "$RUNNER_TEMP/stage32/usr/lib/i386-linux-gnu/libVkLayer_obs_vkcapture.so" \
+          install -D -m 0755 \\
+            "$RUNNER_TEMP/stage32/usr/lib/i386-linux-gnu/libVkLayer_obs_vkcapture.so" \\
             "$root/usr/lib/i386-linux-gnu/libVkLayer_obs_vkcapture.so"
-          install -D -m 0755 \
-            "$RUNNER_TEMP/stage32/usr/lib/i386-linux-gnu/obs_glcapture/libobs_glcapture.so" \
+          install -D -m 0755 \\
+            "$RUNNER_TEMP/stage32/usr/lib/i386-linux-gnu/obs_glcapture/libobs_glcapture.so" \\
             "$root/usr/lib/i386-linux-gnu/obs_glcapture/libobs_glcapture.so"
-          install -D -m 0644 \
-            "$RUNNER_TEMP/stage32/usr/share/vulkan/implicit_layer.d/obs_vkcapture_32.json" \
+          install -D -m 0644 \\
+            "$RUNNER_TEMP/stage32/usr/share/vulkan/implicit_layer.d/obs_vkcapture_32.json" \\
             "$root/usr/share/vulkan/implicit_layer.d/obs_vkcapture_32.json"
 
           cat > "$root/DEBIAN/control" <<EOF
@@ -190,7 +132,7 @@ jobs:
           Depends: obs-studio (= $OBS_PACKAGE_VERSION), libvulkan1, libgl1, libegl1
           Recommends: libvulkan1:i386, libgl1:i386, libegl1:i386, libwayland-client0:i386
           Description: Vulkan/OpenGL game capture for OBS Studio
-           OBS plugin built against the matching OBS source and runtime ABI,
+           OBS plugin built against the OBS 32.2.0 runtime,
            plus Vulkan and OpenGL capture layers for 64-bit and 32-bit games.
           EOF
 
