@@ -46,7 +46,7 @@ jobs:
           fi
 
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build pkg-config git ca-certificates dpkg-dev \
+            build-essential cmake ninja-build pkg-config git ca-certificates dpkg-dev extra-cmake-modules \
             "obs-studio=$obs_candidate" \
             libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev \
             libjansson-dev libsimde-dev uthash-dev zlib1g-dev uuid-dev \
