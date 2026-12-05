@@ -46,12 +46,16 @@ jobs:
             libx11-dev libxcb1-dev libxcb-xfixes0-dev \
             libwayland-dev libwayland-bin libsimde-dev
 
-          installed="$(dpkg-query -W -f='%{Version}' obs-studio)"
+          installed="$(dpkg-query -W -f='${Version}' obs-studio)"
           echo "OBS package selected: $obs_candidate"
           echo "OBS package installed: $installed"
           test "$installed" = "$obs_candidate"
           echo "OBS_PACKAGE_VERSION=$installed" >> "$GITHUB_ENV"
 
+          # The official OBS PPA package must provide the libobs development metadata.
+          pkg-config --modversion libobs
+          pkg-config --variable=libdir libobs
+          test -e "$(pkg-config --variable=libdir libobs)/libobs.so"
           docker --version
           mkdir -p "$RUNNER_TEMP/stage64" "$RUNNER_TEMP/stage32" "$GITHUB_WORKSPACE/dist"
 
