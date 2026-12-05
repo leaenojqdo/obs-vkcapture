@@ -40,7 +40,7 @@ jobs:
           # This is the dependency set used by the upstream Ubuntu 24.04
           # build that successfully configured, compiled and installed.
           sudo apt-get install -y --no-install-recommends \\
-            build-essential cmake pkg-config ca-certificates dpkg-dev docker.io \\
+            build-essential cmake pkg-config ca-certificates dpkg-dev \\
             "obs-studio=$obs_candidate" \\
             libvulkan-dev libgl-dev libegl-dev \\
             libx11-dev libxcb1-dev libxcb-xfixes0-dev \\
