@@ -1,6 +1,10 @@
 name: Build OBS VkCapture (Ubuntu 24.04)
 
 on:
+  push:
+    branches: [master]
+    paths:
+      - ".github/workflows/build-ubuntu2404.yml"
   workflow_dispatch:
     inputs:
       obs_version:
@@ -83,7 +87,7 @@ jobs:
           docker run --rm --platform linux/386 \
             -v "$GITHUB_WORKSPACE:/src:ro" \
             -v "$RUNNER_TEMP/stage32:/stage" \
-            -w /src ubuntu:24.04 bash -euxo pipefail -c '
+            -w /src i386/debian:bookworm-slim bash -euxo pipefail -c '
               apt-get update
               DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
                 build-essential cmake pkg-config ca-certificates file \
@@ -98,6 +102,8 @@ jobs:
               DESTDIR=/stage cmake --install /tmp/build32
               file /stage/usr/lib/i386-linux-gnu/libVkLayer_obs_vkcapture.so
               file /stage/usr/lib/i386-linux-gnu/obs_glcapture/libobs_glcapture.so
+              readelf -h /stage/usr/lib/i386-linux-gnu/libVkLayer_obs_vkcapture.so | grep -q "Class:.*ELF32"
+              readelf -h /stage/usr/lib/i386-linux-gnu/obs_glcapture/libobs_glcapture.so | grep -q "Class:.*ELF32"
             '
 
       - name: Assemble and validate Debian package
