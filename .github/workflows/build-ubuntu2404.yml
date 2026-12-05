@@ -55,7 +55,15 @@ jobs:
           # The official OBS PPA package must provide the libobs development metadata.
           pkg-config --modversion libobs
           pkg-config --variable=libdir libobs
-          test -e "$(pkg-config --variable=libdir libobs)/libobs.so"
+          # PPA's pkg-config metadata reports /usr/lib, while Debian/Ubuntu
+          # place the actual development symlink in the multiarch directory.
+          libobs_link="$(find /usr/lib -name libobs.so -print -quit)"
+          if [[ -z "$libobs_link" ]]; then
+            echo "::error::libobs development linker symlink was not installed."
+            dpkg -L obs-studio | grep -E '/libobs[.]so([.]|$)' || true
+            exit 1
+          fi
+          echo "libobs linker symlink: $libobs_link"
           docker --version
           mkdir -p "$RUNNER_TEMP/stage64" "$RUNNER_TEMP/stage32" "$GITHUB_WORKSPACE/dist"
 
